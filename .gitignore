@@ -1,0 +1,27 @@
+# Secrets
+.env
+
+# Dataset (large — download from Kaggle, keep out of git)
+data/*.csv
+data/*.zip
+data/*.sqlite
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+env/
+.ipynb_checkpoints/
+
+# Caches
+.cache/
+.ragas_cache/
+*.pkl
+
+# HuggingFace / sentence-transformers model cache
+.hf_cache/
+
+# OS
+.DS_Store
