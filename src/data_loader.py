@@ -59,7 +59,7 @@ def dataframe_to_documents(df: pd.DataFrame) -> list[Document]:
         summary = getattr(row, "Summary", "") or ""
         text = getattr(row, "Text", "") or ""
         # Lead with the summary — it's keyword-dense and helps both retrievers.
-        content = f"{summary}. {text}".strip(". ").strip()
+        content = ". ".join(part for part in (summary, text) if part)
 
         metadata = {
             "review_id": int(getattr(row, "Id")),
