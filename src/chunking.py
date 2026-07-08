@@ -1,24 +1,8 @@
-"""Multi-stage chunking pipeline using semantic embedding models.
+"""Two-stage chunking: structural pre-split, then semantic re-grouping.
 
-Amazon Fine Food reviews range from one-liners to multi-paragraph essays.
-Naively splitting on a fixed character count severs sentences and destroys the
-context a retriever needs. This module implements a **two-stage** pipeline:
-
-  Stage 1 — Structural pre-split
-      A ``RecursiveCharacterTextSplitter`` breaks very long reviews on natural
-      boundaries (paragraphs -> sentences) so no single unit is enormous. Short
-      reviews pass through untouched.
-
-  Stage 2 — Semantic chunking
-      A ``SemanticChunker`` (driven by the same embedding model used for
-      retrieval) re-groups adjacent sentences by embedding similarity, keeping
-      semantically coherent spans together and splitting only where the topic
-      genuinely shifts. This preserves context across lengthy, unstructured
-      reviews — the core goal of the chunking stage.
-
-Chunk metadata is preserved and enriched with ``chunk_index`` /
-``parent_review_id`` so a generated answer can be traced back to the exact
-review it came from.
+Reviews vary from one-liners to essays, so a fixed-size split loses context.
+We coarse-split long reviews on natural boundaries, then use a SemanticChunker
+to keep topically-coherent spans together.
 """
 
 from __future__ import annotations
@@ -30,18 +14,12 @@ from langchain_text_splitters import RecursiveCharacterTextSplitter
 
 
 class MultiStageChunker:
-    """Two-stage (structural -> semantic) chunker for review documents."""
-
     def __init__(
         self,
         embeddings: Embeddings,
-        # Reviews shorter than this many characters skip semantic chunking —
-        # they are already a single coherent thought.
         semantic_min_chars: int = 500,
-        # Stage-1 coarse split parameters.
         pre_split_chunk_size: int = 2000,
         pre_split_overlap: int = 200,
-        # SemanticChunker breakpoint sensitivity.
         breakpoint_threshold_type: str = "percentile",
         breakpoint_threshold_amount: float = 90.0,
     ) -> None:
@@ -58,37 +36,27 @@ class MultiStageChunker:
         )
 
     def split_document(self, doc: Document) -> list[Document]:
-        """Chunk a single review into one or more context-preserving chunks."""
-        # Short reviews: keep whole. Semantic chunking a single sentence just
-        # adds embedding calls for no benefit.
+        # Short reviews are already one coherent thought.
         if len(doc.page_content) < self.semantic_min_chars:
-            return [self._with_chunk_meta(doc, chunk_index=0)]
+            return [self._with_chunk_meta(doc, 0)]
 
-        # Stage 1: coarse structural split of very long reviews.
-        coarse = self._pre_splitter.split_documents([doc])
-
-        # Stage 2: semantic re-grouping of each coarse piece.
         chunks: list[Document] = []
-        for piece in coarse:
-            semantic_chunks = self._semantic_splitter.create_documents(
+        for piece in self._pre_splitter.split_documents([doc]):
+            semantic = self._semantic_splitter.create_documents(
                 [piece.page_content], metadatas=[piece.metadata]
             )
-            # SemanticChunker may return nothing for degenerate input; fall back
-            # to the coarse piece so we never silently drop a review.
-            chunks.extend(semantic_chunks or [piece])
+            chunks.extend(semantic or [piece])  # never drop a review
 
-        return [self._with_chunk_meta(c, chunk_index=i) for i, c in enumerate(chunks)]
+        return [self._with_chunk_meta(c, i) for i, c in enumerate(chunks)]
 
     def split_documents(self, docs: list[Document]) -> list[Document]:
-        """Chunk a corpus of reviews."""
-        all_chunks: list[Document] = []
+        chunks: list[Document] = []
         for doc in docs:
-            all_chunks.extend(self.split_document(doc))
-        return all_chunks
+            chunks.extend(self.split_document(doc))
+        return chunks
 
     @staticmethod
     def _with_chunk_meta(doc: Document, chunk_index: int) -> Document:
-        """Attach chunk-tracking metadata so answers stay traceable."""
         meta = dict(doc.metadata)
         meta["chunk_index"] = chunk_index
         meta["parent_review_id"] = meta.get("review_id")

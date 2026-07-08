@@ -1,11 +1,4 @@
-"""End-to-end RAG pipeline: query rewrite -> hybrid retrieve -> cross-encoder
-re-rank -> grounded generation.
-
-This is the object the notebook (and any application) drives. It composes the
-individual stages built in the sibling modules into a single ``ask`` call and
-returns both the generated answer and the source reviews used, so answers stay
-auditable.
-"""
+"""End-to-end RAG: rewrite -> hybrid retrieve -> rerank -> grounded generation."""
 
 from __future__ import annotations
 
@@ -23,16 +16,14 @@ from .hybrid_retriever import build_hybrid_retriever
 from .query_rewriter import QueryRewriter, build_llm
 from .reranker import wrap_with_reranker
 
-_ANSWER_SYSTEM = """You are an insight engine for Amazon Fine Food product \
-reviews. Answer the user's question using ONLY the reviews provided as context.
+_ANSWER_SYSTEM = """You are an insight engine for Amazon Fine Food product reviews. \
+Answer the user's question using ONLY the reviews provided as context.
 
 Guidelines:
 - Ground every claim in the reviews; do not use outside knowledge.
-- Summarise the sentiment and cite concrete details (flavour, packaging, value,
-  effects) that reviewers actually mention.
+- Summarise the sentiment and cite concrete details reviewers mention.
 - If the reviews disagree, say so and give both sides.
-- If the context does not contain enough information, say you don't have enough
-  review evidence to answer — do not guess.
+- If there isn't enough review evidence, say so — do not guess.
 - Be concise and specific."""
 
 _ANSWER_HUMAN = """Question: {question}
@@ -53,26 +44,22 @@ class RAGResult:
 
     @property
     def contexts(self) -> list[str]:
-        """Source review texts — the shape RAGAS expects for ``contexts``."""
         return [d.page_content for d in self.sources]
 
 
 def format_context(docs: list[Document]) -> str:
-    """Render retrieved reviews into a numbered, cite-able context block."""
-    lines = []
+    blocks = []
     for i, d in enumerate(docs, 1):
         m = d.metadata
         header = (
             f"[Review {i} | product={m.get('product_id', '?')} "
             f"| score={m.get('score', '?')}/5 | sentiment={m.get('sentiment', '?')}]"
         )
-        lines.append(f"{header}\n{d.page_content}")
-    return "\n\n".join(lines)
+        blocks.append(f"{header}\n{d.page_content}")
+    return "\n\n".join(blocks)
 
 
 class RAGPipeline:
-    """Compose query rewriting, hybrid retrieval, re-ranking, and generation."""
-
     def __init__(
         self,
         vector_store: PineconeVectorStore,
@@ -86,10 +73,10 @@ class RAGPipeline:
         self.llm = llm or build_llm(self.settings)
         self.rewriter = QueryRewriter(llm=self.llm, settings=self.settings)
 
-        answer_prompt = ChatPromptTemplate.from_messages(
+        prompt = ChatPromptTemplate.from_messages(
             [("system", _ANSWER_SYSTEM), ("human", _ANSWER_HUMAN)]
         )
-        self._answer_chain = answer_prompt | self.llm | StrOutputParser()
+        self._answer_chain = prompt | self.llm | StrOutputParser()
 
     def retrieve(
         self,
@@ -97,7 +84,6 @@ class RAGPipeline:
         sentiment: Optional[str] = None,
         weights: tuple[float, float] = (0.5, 0.5),
     ) -> list[Document]:
-        """Run hybrid retrieval + cross-encoder re-ranking for ``query``."""
         hybrid = build_hybrid_retriever(
             vector_store=self.vector_store,
             bm25_documents=self.bm25_documents,
@@ -105,8 +91,7 @@ class RAGPipeline:
             sentiment=sentiment,
             weights=weights,
         )
-        reranked = wrap_with_reranker(hybrid, settings=self.settings)
-        return reranked.invoke(query)
+        return wrap_with_reranker(hybrid, settings=self.settings).invoke(query)
 
     def ask(
         self,
@@ -115,28 +100,16 @@ class RAGPipeline:
         use_sentiment_filter: bool = True,
         weights: tuple[float, float] = (0.5, 0.5),
     ) -> RAGResult:
-        """Answer ``question`` end-to-end and return the answer + sources."""
-        # Stage 1 — clarify intent.
         if use_query_rewriting:
             rq = self.rewriter.rewrite(question, detect_sentiment=use_sentiment_filter)
             search_query = rq.rewritten
             target_sentiment = rq.target_sentiment if use_sentiment_filter else None
         else:
-            search_query = question
-            target_sentiment = None
+            search_query, target_sentiment = question, None
 
-        # Stage 2 + 3 — hybrid retrieve, then cross-encoder re-rank.
         sources = self.retrieve(search_query, sentiment=target_sentiment, weights=weights)
-
-        # Stage 4 — grounded generation.
         answer = self._answer_chain.invoke(
             {"question": question, "context": format_context(sources)}
         )
 
-        return RAGResult(
-            question=question,
-            rewritten_query=search_query,
-            target_sentiment=target_sentiment,
-            answer=answer,
-            sources=sources,
-        )
+        return RAGResult(question, search_query, target_sentiment, answer, sources)

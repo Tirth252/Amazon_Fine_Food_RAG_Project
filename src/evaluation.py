@@ -1,21 +1,4 @@
-"""RAG pipeline evaluation with RAGAS.
-
-The resume calls for "rigorous RAG pipeline evaluation using RAGAS to quantify
-metrics such as Faithfulness, Answer Relevancy, and Context Precision, ensuring
-reliable, ground-truth-based responses."
-
-RAGAS scores a RAG system on a per-question basis using an LLM judge + an
-embedding model. We wrap our Anthropic chat model and the same HuggingFace
-embeddings the pipeline uses, so evaluation runs on the same stack as retrieval.
-
-Metrics computed:
-  * **faithfulness**       — is every claim in the answer supported by the
-                             retrieved context? (hallucination detector)
-  * **answer_relevancy**   — does the answer actually address the question?
-  * **context_precision**  — are the retrieved reviews relevant / well-ranked?
-  * **context_recall**     — did retrieval surface the info needed for the
-                             ground-truth answer? (needs a reference answer)
-"""
+"""RAGAS evaluation — faithfulness, answer relevancy, context precision/recall."""
 
 from __future__ import annotations
 
@@ -42,11 +25,6 @@ def build_evaluation_dataset(
     results: Sequence[RAGResult],
     ground_truths: Optional[Sequence[str]] = None,
 ) -> Dataset:
-    """Assemble a HuggingFace ``Dataset`` in the schema RAGAS expects.
-
-    ``ground_truths`` is optional; provide reference answers to unlock
-    ``context_recall``. Without them, only reference-free metrics are meaningful.
-    """
     data = {
         "question": [r.question for r in results],
         "answer": [r.answer for r in results],
@@ -63,25 +41,17 @@ def evaluate_pipeline(
     settings: Settings | None = None,
     include_context_recall: bool = False,
 ):
-    """Run RAGAS over an evaluation dataset and return the score object.
-
-    Set ``include_context_recall=True`` only when the dataset carries a
-    ``ground_truth`` column.
-    """
     settings = settings or get_settings()
-
-    judge = LangchainLLMWrapper(build_llm(settings))
-    judge_embeddings = LangchainEmbeddingsWrapper(embeddings)
 
     metrics = [faithfulness, answer_relevancy, context_precision]
     if include_context_recall:
-        metrics.append(context_recall)
+        metrics.append(context_recall)  # needs a ground_truth column
 
     return evaluate(
         dataset=dataset,
         metrics=metrics,
-        llm=judge,
-        embeddings=judge_embeddings,
+        llm=LangchainLLMWrapper(build_llm(settings)),
+        embeddings=LangchainEmbeddingsWrapper(embeddings),
     )
 
 
@@ -93,7 +63,6 @@ def evaluate_questions(
     settings: Settings | None = None,
     **ask_kwargs,
 ):
-    """Convenience: run the pipeline over ``questions`` then score with RAGAS."""
     results = [pipeline.ask(q, **ask_kwargs) for q in questions]
     dataset = build_evaluation_dataset(results, ground_truths=ground_truths)
     scores = evaluate_pipeline(
